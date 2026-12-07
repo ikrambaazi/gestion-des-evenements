@@ -1,0 +1,1 @@
+Code applicatif PHP natif. PDO est utilisé pour les accès MySQL. Les vues HTML sont générées dans public/index.php.
