@@ -5,110 +5,149 @@ verify_csrf();
 $page = $_GET['page'] ?? 'home';
 $method = $_SERVER['REQUEST_METHOD'];
 
+function post_string(string $key): string { return trim((string)($_POST[$key] ?? '')); }
+function event_row(int $id): ?array {
+    $q=db()->prepare('SELECT e.*,v.name venue,v.address venue_address,u.name organizer FROM events e JOIN venues v ON v.id=e.venue_id JOIN users u ON u.id=e.organizer_id WHERE e.id=?');
+    $q->execute([$id]); $r=$q->fetch(); return $r ?: null;
+}
+function can_manage_event(array $u, array $ev): bool { return $u['role']==='admin' || ($u['role']==='organizer' && (int)$ev['organizer_id']===(int)$u['id']); }
+function event_form(?array $ev=null): void {
+    $venues=db()->query('SELECT id,name,capacity FROM venues ORDER BY name')->fetchAll(); ?>
+    <form class="panel form-grid" method="post" action="<?= $ev ? '?page=event-update&id='.(int)$ev['id'] : '?page=event-add' ?>"><?= csrf_field() ?>
+      <label>Titre<input name="title" maxlength="180" required value="<?=e($ev['title']??'')?>"></label>
+      <label>Description<textarea name="description" required><?=e($ev['description']??'')?></textarea></label>
+      <label>Date<input type="date" name="event_date" required min="<?=date('Y-m-d')?>" value="<?=e($ev['event_date']??'')?>"></label>
+      <label>Heure de début<input type="time" name="start_time" required value="<?=e(isset($ev['start_time'])?substr($ev['start_time'],0,5):'')?>"></label>
+      <label>Heure de fin<input type="time" name="end_time" required value="<?=e(isset($ev['end_time'])?substr($ev['end_time'],0,5):'')?>"></label>
+      <label>Capacité maximale<input type="number" name="max_capacity" min="1" required value="<?=e($ev['max_capacity']??'')?>"></label>
+      <label class="full">Lieu<select name="venue_id" required><option value="">Choisir un lieu</option><?php foreach($venues as $v): ?><option value="<?=(int)$v['id']?>" <?=((int)($ev['venue_id']??0)===(int)$v['id']?'selected':'')?>><?=e($v['name'])?> (capacité <?= (int)$v['capacity']?>)</option><?php endforeach; ?></select></label>
+      <div class="full"><button class="btn"><?= $ev ? 'Enregistrer les modifications' : 'Créer l’événement' ?></button></div>
+    </form><?php
+}
 try {
 switch ($page) {
 case 'home':
     page_header('Accueil');
-    echo '<section class="hero"><h1>Organisez et participez à vos événements</h1><p>Une plateforme simple pour gérer les événements, les lieux et les inscriptions.</p><a class="btn" href="?page=events">Découvrir les événements</a></section>';
-    page_footer(); break;
+    $upcoming=db()->query("SELECT e.*,v.name venue,(SELECT COUNT(*) FROM registrations r WHERE r.event_id=e.id AND r.status IN ('pending','confirmed')) registered FROM events e JOIN venues v ON v.id=e.venue_id WHERE e.event_date>=CURDATE() ORDER BY e.event_date,e.start_time LIMIT 6")->fetchAll();
+    ?>
+    <section class="hero hero-home"><span class="eyebrow">MONÉVÉNEMENT · VOTRE AGENDA EN UN SEUL ENDROIT</span><h1>Les bons événements<br><em>commencent ici.</em></h1><p>Découvrez, organisez et vivez des événements simplement. Conférences, formations, ateliers et rencontres : tout est centralisé.</p><a class="btn" href="?page=events">Explorer les événements</a> <a class="btn btn-light" href="?page=register">Créer un compte</a><div class="hero-stats"><span><strong>01</strong> Découvrir</span><span><strong>02</strong> S’inscrire</span><span><strong>03</strong> Participer</span></div></section>
+    <div class="section-head"><div><span class="eyebrow">À NE PAS MANQUER</span><h2>Prochains événements</h2></div><a href="?page=events">Voir tout →</a></div>
+    <div class="grid"><?php foreach($upcoming as $ev): ?><article class="event-card"><div class="event-date"><?=e(date('d',strtotime($ev['event_date'])))?><small><?=e(strtoupper(date('M',strtotime($ev['event_date']))))?></small></div><div class="event-card-body"><span class="tag"><?=e($ev['venue'])?></span><h3><?=e($ev['title'])?></h3><p><?=e(mb_strimwidth($ev['description'],0,120,'…'))?></p><div class="event-meta">◷ <?=e(substr($ev['start_time'],0,5))?> · <?= (int)$ev['registered']?> / <?= (int)$ev['max_capacity']?> places</div><a class="text-link" href="?page=event&id=<?=(int)$ev['id']?>">Voir les détails →</a></div></article><?php endforeach; ?><?php if(!$upcoming): ?><div class="empty">Aucun événement programmé pour le moment.</div><?php endif; ?></div>
+    <?php page_footer(); break;
 
 case 'register':
-    if ($method === 'POST') {
-        $name=trim($_POST['name']??''); $email=strtolower(trim($_POST['email']??'')); $pass=$_POST['password']??'';
-        if ($name==='' || !filter_var($email,FILTER_VALIDATE_EMAIL) || strlen($pass)<8 || $pass!==($_POST['password_confirmation']??'')) fail('Vérifiez les champs et le mot de passe (8 caractères minimum).');
-        $count=(int)db()->query('SELECT COUNT(*) FROM users')->fetchColumn();
-        $role=$count===0?'admin':'participant';
+    if(current_user()) redirect('?page=dashboard');
+    if($method==='POST'){
+        $name=post_string('name');$email=strtolower(post_string('email'));$pass=(string)($_POST['password']??'');
+        if($name===''||!filter_var($email,FILTER_VALIDATE_EMAIL)||strlen($pass)<8||$pass!==($_POST['password_confirmation']??''))fail('Vérifiez les champs et le mot de passe (8 caractères minimum).');
+        $count=(int)db()->query('SELECT COUNT(*) FROM users')->fetchColumn();$role=$count===0?'admin':'participant';
         $q=db()->prepare('INSERT INTO users(name,email,password,role) VALUES(?,?,?,?)');
-        try{$q->execute([$name,$email,password_hash($pass,PASSWORD_DEFAULT),$role]);}catch(PDOException $ex){if($ex->getCode()==='23000') fail('Cette adresse email est déjà utilisée.'); throw $ex;}
-        set_user(['id'=>db()->lastInsertId(),'name'=>$name,'email'=>$email,'role'=>$role]); flash('success','Compte créé avec succès.'); redirect('?page=dashboard');
+        try{$q->execute([$name,$email,password_hash($pass,PASSWORD_DEFAULT),$role]);}catch(PDOException $ex){if($ex->getCode()==='23000')fail('Cette adresse email est déjà utilisée.');throw $ex;}
+        set_user(['id'=>db()->lastInsertId(),'name'=>$name,'email'=>$email,'role'=>$role]);flash('success','Bienvenue sur MonÉvénement !');redirect('?page=dashboard');
     }
-    page_header('Inscription'); ?>
-    <section class="auth"><h1>Créer un compte</h1><form method="post"><?= csrf_field() ?>
-    <label>Nom complet<input name="name" required maxlength="120"></label><label>Email<input type="email" name="email" required></label>
-    <label>Mot de passe<input type="password" name="password" minlength="8" required></label><label>Confirmer le mot de passe<input type="password" name="password_confirmation" required></label>
-    <button class="btn">Créer mon compte</button></form><p>Déjà inscrit ? <a href="?page=login">Se connecter</a></p></section><?php page_footer(); break;
+    page_header('Inscription'); ?><section class="auth"><span class="eyebrow">REJOIGNEZ-NOUS</span><h1>Créer un compte</h1><p>Inscrivez-vous pour découvrir et rejoindre des événements.</p><form method="post"><?=csrf_field()?><label>Nom complet<input name="name" required maxlength="120" autocomplete="name"></label><label>Adresse email<input type="email" name="email" required autocomplete="email"></label><label>Mot de passe<input type="password" name="password" minlength="8" required autocomplete="new-password"></label><label>Confirmer le mot de passe<input type="password" name="password_confirmation" required autocomplete="new-password"></label><button class="btn btn-block">Créer mon compte</button></form><p class="auth-bottom">Déjà inscrit ? <a href="?page=login">Se connecter</a></p></section><?php page_footer(); break;
 
 case 'login':
-    if ($method==='POST') {
-        $q=db()->prepare('SELECT * FROM users WHERE email=?'); $q->execute([strtolower(trim($_POST['email']??''))]); $user=$q->fetch();
-        if (!$user || !password_verify($_POST['password']??'', $user['password'])) fail('Email ou mot de passe incorrect.');
-        set_user($user); flash('success','Connexion réussie.'); redirect('?page=dashboard');
-    }
-    page_header('Connexion'); ?>
-    <section class="auth"><h1>Connexion</h1><form method="post"><?= csrf_field() ?><label>Email<input type="email" name="email" required></label><label>Mot de passe<input type="password" name="password" required></label><button class="btn">Se connecter</button></form><p>Pas de compte ? <a href="?page=register">S'inscrire</a></p></section><?php page_footer(); break;
+    if(current_user())redirect('?page=dashboard');
+    if($method==='POST'){$q=db()->prepare('SELECT * FROM users WHERE email=?');$q->execute([strtolower(post_string('email'))]);$user=$q->fetch();if(!$user||!password_verify((string)($_POST['password']??''),$user['password']))fail('Email ou mot de passe incorrect.');set_user($user);flash('success','Connexion réussie.');redirect('?page=dashboard');}
+    page_header('Connexion'); ?><section class="auth"><span class="eyebrow">HEUREUX DE VOUS REVOIR</span><h1>Connexion</h1><p>Connectez-vous pour accéder à votre espace.</p><form method="post"><?=csrf_field()?><label>Email<input type="email" name="email" required autocomplete="email"></label><label>Mot de passe<input type="password" name="password" required autocomplete="current-password"></label><button class="btn btn-block">Se connecter</button></form><p class="auth-bottom">Pas encore de compte ? <a href="?page=register">Créer un compte</a></p></section><?php page_footer(); break;
 
 case 'logout':
-    require_login(); if($method!=='POST') redirect('?page=dashboard'); $_SESSION=[]; session_regenerate_id(true); flash('success','Déconnexion réussie.'); redirect('?page=login'); break;
+    require_login();if($method!=='POST')redirect('?page=dashboard');$_SESSION=[];session_regenerate_id(true);flash('success','Vous êtes déconnecté.');redirect('?page=login');break;
 
 case 'dashboard':
-    $u=require_login(); page_header('Tableau de bord'); echo '<h1>Bienvenue '.e($u['name']).'</h1><p>Rôle : <strong>'.e($u['role']).'</strong></p>';
-    if($u['role']==='admin') {
-        $users=db()->query('SELECT id,name,email,role FROM users ORDER BY name')->fetchAll();
-        echo '<h2>Gestion des utilisateurs</h2><div class="table-wrap"><table><tr><th>Nom</th><th>Email</th><th>Rôle</th><th>Action</th></tr>';
-        foreach($users as $x){echo '<tr><td>'.e($x['name']).'</td><td>'.e($x['email']).'</td><td><form method="post" action="?page=role">'.csrf_field().'<input type="hidden" name="id" value="'.(int)$x['id'].'"><select name="role">';foreach(['participant','organizer','admin'] as $r) echo '<option '.($r===$x['role']?'selected':'').' value="'.$r.'">'.$r.'</option>';echo '</select></td><td><button class="btn small">Modifier</button></form></td></tr>';}
+    $u=require_login();page_header('Tableau de bord');
+    $totalEvents=(int)db()->query('SELECT COUNT(*) FROM events')->fetchColumn();
+    $totalUsers=(int)db()->query('SELECT COUNT(*) FROM users')->fetchColumn();
+    $totalRegs=(int)db()->query("SELECT COUNT(*) FROM registrations WHERE status IN ('pending','confirmed')")->fetchColumn();
+    $totalVenues=(int)db()->query('SELECT COUNT(*) FROM venues')->fetchColumn();
+    echo '<div class="welcome-row"><div><span class="eyebrow">ESPACE '.e(strtoupper($u['role'])).'</span><h1>Bonjour, '.e($u['name']).' 👋</h1><p>Voici un aperçu de votre activité sur MonÉvénement.</p></div><a class="btn" href="?page=events">Explorer les événements</a></div>';
+    echo '<div class="stats-grid"><div class="stat-card"><span>Événements</span><strong>'.$totalEvents.'</strong><small>Au total</small></div><div class="stat-card"><span>Utilisateurs</span><strong>'.$totalUsers.'</strong><small>Comptes créés</small></div><div class="stat-card"><span>Inscriptions</span><strong>'.$totalRegs.'</strong><small>En cours ou confirmées</small></div><div class="stat-card"><span>Lieux</span><strong>'.$totalVenues.'</strong><small>Disponibles</small></div></div>';
+    if($u['role']==='admin'){
+        echo '<div class="section-head"><div><span class="eyebrow">ADMINISTRATION</span><h2>Gestion de la plateforme</h2></div></div><div class="quick-grid"><a class="quick-card" href="?page=events"><b>＋</b><strong>Événements</strong><span>Créer et gérer les événements</span></a><a class="quick-card" href="?page=venues"><b>⌖</b><strong>Lieux</strong><span>Gérer les salles et capacités</span></a><a class="quick-card" href="?page=users"><b>♙</b><strong>Utilisateurs</strong><span>Gérer les comptes et les rôles</span></a><a class="quick-card" href="?page=registrations"><b>☷</b><strong>Inscriptions</strong><span>Suivre les participants</span></a></div>';
+        $users=db()->query('SELECT id,name,email,role,created_at FROM users ORDER BY created_at DESC LIMIT 8')->fetchAll();
+        echo '<div class="section-head"><div><h2>Derniers utilisateurs</h2></div><a href="?page=users">Tout afficher →</a></div><div class="table-wrap"><table><tr><th>Nom</th><th>Email</th><th>Rôle</th><th>Inscription</th></tr>';
+        foreach($users as $x)echo '<tr><td>'.e($x['name']).'</td><td>'.e($x['email']).'</td><td><span class="tag">'.e($x['role']).'</span></td><td>'.e(date('d/m/Y',strtotime($x['created_at']))).'</td></tr>';
         echo '</table></div>';
-        echo '<h2>Ajouter un lieu</h2><form class="panel" method="post" action="?page=venue-add">'.csrf_field().'<label>Nom<input name="name" required></label><label>Adresse<input name="address" required></label><label>Capacité<input type="number" min="1" name="capacity" required></label><label>Description<textarea name="description"></textarea></label><button class="btn">Ajouter le lieu</button></form>';
+    } elseif($u['role']==='organizer'){
+        $q=db()->prepare('SELECT e.*,v.name venue,(SELECT COUNT(*) FROM registrations r WHERE r.event_id=e.id AND r.status IN ("pending","confirmed")) registered FROM events e JOIN venues v ON v.id=e.venue_id WHERE e.organizer_id=? ORDER BY e.event_date DESC');$q->execute([$u['id']]);$mine=$q->fetchAll();
+        echo '<div class="section-head"><div><span class="eyebrow">VOTRE PROGRAMMATION</span><h2>Mes événements</h2></div><a class="btn" href="?page=event-create">＋ Créer un événement</a></div><div class="table-wrap"><table><tr><th>Événement</th><th>Date</th><th>Lieu</th><th>Inscrits</th><th>Actions</th></tr>';
+        foreach($mine as $ev)echo '<tr><td>'.e($ev['title']).'</td><td>'.e(date('d/m/Y',strtotime($ev['event_date']))).'</td><td>'.e($ev['venue']).'</td><td>'.(int)$ev['registered'].' / '.(int)$ev['max_capacity'].'</td><td><a href="?page=attendees&id='.(int)$ev['id'].'">Participants</a> · <a href="?page=event-edit&id='.(int)$ev['id'].'">Modifier</a></td></tr>';
+        echo '</table></div>';
+    } else {
+        $q=db()->prepare("SELECT r.status,r.attendance_status,e.id event_id,e.title,e.event_date,e.start_time,v.name venue FROM registrations r JOIN events e ON e.id=r.event_id JOIN venues v ON v.id=e.venue_id WHERE r.user_id=? AND r.status<>'cancelled' ORDER BY e.event_date DESC LIMIT 8");$q->execute([$u['id']]);$mine=$q->fetchAll();
+        echo '<div class="section-head"><div><span class="eyebrow">VOTRE AGENDA</span><h2>Mes prochaines participations</h2></div><a href="?page=my-registrations">Voir tout →</a></div><div class="table-wrap"><table><tr><th>Événement</th><th>Date</th><th>Lieu</th><th>Inscription</th><th>Présence</th></tr>';
+        foreach($mine as $ev)echo '<tr><td><a href="?page=event&id='.(int)$ev['event_id'].'">'.e($ev['title']).'</a></td><td>'.e(date('d/m/Y',strtotime($ev['event_date']))).'</td><td>'.e($ev['venue']).'</td><td>'.e($ev['status']).'</td><td>'.e($ev['attendance_status']??'À venir').'</td></tr>';
+        echo '</table></div>';
     }
-    if(in_array($u['role'],['admin','organizer'],true)){
-        echo '<h2>Créer un événement</h2><form class="panel" method="post" action="?page=event-add">'.csrf_field().'<label>Titre<input name="title" required></label><label>Description<textarea name="description" required></textarea></label><label>Date<input type="date" name="event_date" required></label><label>Début<input type="time" name="start_time" required></label><label>Fin<input type="time" name="end_time" required></label><label>Capacité<input type="number" min="1" name="max_capacity" required></label><label>Lieu<select name="venue_id" required>';
-        foreach(db()->query('SELECT id,name FROM venues ORDER BY name') as $v) echo '<option value="'.(int)$v['id'].'">'.e($v['name']).'</option>';
-        echo '</select></label><button class="btn">Créer l’événement</button></form>';
-    }
-    if($u['role']==='organizer') {
-        $q=db()->prepare('SELECT e.*,v.name venue FROM events e JOIN venues v ON v.id=e.venue_id WHERE e.organizer_id=? ORDER BY e.event_date');$q->execute([$u['id']]);$mine=$q->fetchAll();
-        echo '<h2>Mes événements</h2>'; foreach($mine as $ev) echo '<article class="event"><h3>'.e($ev['title']).'</h3><p>'.e($ev['event_date']).' — '.e($ev['venue']).'</p><a href="?page=attendees&id='.(int)$ev['id'].'">Voir les inscrits</a></article>';
-    }
-    echo '<p><a href="?page=events">Consulter tous les événements</a> · <a href="?page=profile">Modifier mon profil</a></p>'; page_footer(); break;
+    page_footer();break;
 
-case 'role':
-    $u=require_role('admin'); if($method!=='POST') redirect('?page=dashboard');
-    $id=(int)($_POST['id']??0);$role=$_POST['role']??'';
-    if(!in_array($role,['admin','organizer','participant'],true)) fail('Rôle invalide.');
-    if($id===$u['id'] && $role!=='admin') fail('Vous ne pouvez pas retirer votre propre rôle administrateur.');
-    $q=db()->prepare('UPDATE users SET role=? WHERE id=?');$q->execute([$role,$id]);flash('success','Rôle mis à jour.');redirect('?page=dashboard');
+case 'users':
+    require_role('admin');$rows=db()->query('SELECT id,name,email,role,created_at FROM users ORDER BY name')->fetchAll();page_header('Utilisateurs');?><div class="section-head"><div><span class="eyebrow">ADMINISTRATION</span><h1>Gestion des utilisateurs</h1><p>Consultez les comptes et attribuez les rôles.</p></div></div><div class="table-wrap"><table><tr><th>Nom</th><th>Email</th><th>Rôle</th><th>Depuis</th><th>Action</th></tr><?php foreach($rows as $x): ?><tr><td><?=e($x['name'])?></td><td><?=e($x['email'])?></td><td><form class="inline-form" method="post" action="?page=user-role"><?=csrf_field()?><input type="hidden" name="id" value="<?=(int)$x['id']?>"><select name="role"><?php foreach(['admin','organizer','participant'] as $r): ?><option value="<?=$r?>" <?=$r===$x['role']?'selected':''?>><?=$r?></option><?php endforeach; ?></select></td><td><?=e(date('d/m/Y',strtotime($x['created_at'])))?></td><td><button class="btn small">Enregistrer</button></form></td></tr><?php endforeach; ?></table></div><?php page_footer();break;
 
-case 'profile':
-    $u=require_login();
-    if($method==='POST'){
-        $name=trim($_POST['name']??'');$email=strtolower(trim($_POST['email']??''));$pass=$_POST['password']??'';
-        if($name===''||!filter_var($email,FILTER_VALIDATE_EMAIL)) fail('Nom ou email invalide.');
-        $q=db()->prepare('SELECT id FROM users WHERE email=? AND id<>?');$q->execute([$email,$u['id']]);if($q->fetch()) fail('Email déjà utilisé.');
-        if($pass!=='' && strlen($pass)<8) fail('Le nouveau mot de passe doit contenir au moins 8 caractères.');
-        if($pass!==''){$q=db()->prepare('UPDATE users SET name=?,email=?,password=? WHERE id=?');$q->execute([$name,$email,password_hash($pass,PASSWORD_DEFAULT),$u['id']]);}
-        else{$q=db()->prepare('UPDATE users SET name=?,email=? WHERE id=?');$q->execute([$name,$email,$u['id']]);}
-        $_SESSION['user']['name']=$name;$_SESSION['user']['email']=$email;flash('success','Profil mis à jour.');redirect('?page=profile');
-    }
-    page_header('Mon profil'); ?><section class="auth"><h1>Mon profil</h1><form method="post"><?=csrf_field()?><label>Nom<input name="name" value="<?=e($u['name'])?>" required></label><label>Email<input type="email" name="email" value="<?=e($u['email'])?>" required></label><label>Nouveau mot de passe (facultatif)<input type="password" name="password" minlength="8"></label><button class="btn">Enregistrer</button></form></section><?php page_footer(); break;
+case 'user-role':
+    $u=require_role('admin');if($method!=='POST')redirect('?page=users');$id=(int)($_POST['id']??0);$role=$_POST['role']??'';if(!in_array($role,['admin','organizer','participant'],true))fail('Rôle invalide.');if($id===$u['id']&&$role!=='admin')fail('Vous ne pouvez pas retirer votre propre rôle administrateur.');$q=db()->prepare('UPDATE users SET role=? WHERE id=?');$q->execute([$role,$id]);flash('success','Rôle utilisateur mis à jour.');redirect('?page=users');
 
-case 'events':
-    $rows=db()->query("SELECT e.*,v.name venue,u.name organizer,(SELECT COUNT(*) FROM registrations r WHERE r.event_id=e.id AND r.status<>'cancelled') registered FROM events e JOIN venues v ON v.id=e.venue_id JOIN users u ON u.id=e.organizer_id ORDER BY e.event_date,e.start_time")->fetchAll();
-    page_header('Événements');echo '<h1>Événements</h1><div class="grid">';
-    foreach($rows as $ev){echo '<article class="event"><h2>'.e($ev['title']).'</h2><p>'.nl2br(e($ev['description'])).'</p><p>📅 '.e($ev['event_date']).' · '.e(substr($ev['start_time'],0,5)).'–'.e(substr($ev['end_time'],0,5)).'</p><p>📍 '.e($ev['venue']).' · Organisé par '.e($ev['organizer']).'</p><p>'.(int)$ev['registered'].' / '.(int)$ev['max_capacity'].' places</p>';
-    if($u=current_user()){if($u['role']==='participant')echo '<form method="post" action="?page=register-event">'.csrf_field().'<input type="hidden" name="event_id" value="'.(int)$ev['id'].'"><button class="btn">S’inscrire</button></form>';}else echo '<a class="btn" href="?page=login">Connectez-vous pour vous inscrire</a>';
-    echo '</article>';}echo '</div>';page_footer();break;
-
-case 'register-event':
-    $u=require_role('participant');if($method!=='POST')redirect('?page=events');$id=(int)($_POST['event_id']??0);
-    $q=db()->prepare('SELECT e.max_capacity,(SELECT COUNT(*) FROM registrations r WHERE r.event_id=e.id AND r.status<>\'cancelled\') n FROM events e WHERE e.id=?');$q->execute([$id]);$ev=$q->fetch();if(!$ev)fail('Événement introuvable.');if($ev['n'] >= $ev['max_capacity'])fail('Événement complet.');
-    $q=db()->prepare("INSERT INTO registrations(user_id,event_id,status) VALUES(?,?,'confirmed') ON DUPLICATE KEY UPDATE status='confirmed',registered_at=CURRENT_TIMESTAMP");$q->execute([$u['id'],$id]);flash('success','Inscription enregistrée.');redirect('?page=events');
-
-case 'attendees':
-    $u=require_role('admin','organizer');$id=(int)($_GET['id']??0);$sql='SELECT r.status,r.registered_at,u.name,u.email FROM registrations r JOIN users u ON u.id=r.user_id JOIN events e ON e.id=r.event_id WHERE e.id=?';$args=[$id];if($u['role']==='organizer'){$sql.=' AND e.organizer_id=?';$args[]=$u['id'];}$q=db()->prepare($sql);$q->execute($args);page_header('Participants');echo '<h1>Inscriptions</h1><table><tr><th>Nom</th><th>Email</th><th>Statut</th><th>Date</th></tr>';foreach($q as $r)echo '<tr><td>'.e($r['name']).'</td><td>'.e($r['email']).'</td><td>'.e($r['status']).'</td><td>'.e($r['registered_at']).'</td></tr>';echo '</table>';page_footer();break;
+case 'venues':
+    require_role('admin');$rows=db()->query('SELECT v.*,(SELECT COUNT(*) FROM events e WHERE e.venue_id=v.id) event_count FROM venues v ORDER BY v.name')->fetchAll();page_header('Lieux');?><div class="section-head"><div><span class="eyebrow">ADMINISTRATION</span><h1>Gestion des lieux</h1><p>Ajoutez et gérez les lieux qui accueillent vos événements.</p></div></div><form class="panel form-grid" method="post" action="?page=venue-add"><?=csrf_field()?><label>Nom du lieu<input name="name" required maxlength="150"></label><label>Adresse<input name="address" required maxlength="255"></label><label>Capacité<input type="number" name="capacity" min="1" required></label><label>Description<textarea name="description"></textarea></label><div class="full"><button class="btn">＋ Ajouter un lieu</button></div></form><div class="table-wrap"><table><tr><th>Lieu</th><th>Adresse</th><th>Capacité</th><th>Événements</th><th>Actions</th></tr><?php foreach($rows as $v): ?><tr><td><?=e($v['name'])?></td><td><?=e($v['address'])?></td><td><?=(int)$v['capacity']?></td><td><?=(int)$v['event_count']?></td><td><a href="?page=venue-edit&id=<?=(int)$v['id']?>">Modifier</a> <form class="inline" method="post" action="?page=venue-delete" onsubmit="return confirm('Supprimer ce lieu et ses événements ?')"><?=csrf_field()?><input type="hidden" name="id" value="<?=(int)$v['id']?>"><button class="link-danger">Supprimer</button></form></td></tr><?php endforeach; ?></table></div><?php page_footer();break;
 
 case 'venue-add':
-    require_role('admin');if($method!=='POST')redirect('?page=dashboard');$q=db()->prepare('INSERT INTO venues(name,address,capacity,description) VALUES(?,?,?,?)');$q->execute([trim($_POST['name']??''),trim($_POST['address']??''),(int)($_POST['capacity']??0),trim($_POST['description']??'')]);flash('success','Lieu ajouté.');redirect('?page=dashboard');
+    require_role('admin');if($method!=='POST')redirect('?page=venues');$name=post_string('name');$address=post_string('address');$capacity=(int)($_POST['capacity']??0);if($name===''||$address===''||$capacity<1)fail('Informations du lieu invalides.');$q=db()->prepare('INSERT INTO venues(name,address,capacity,description) VALUES(?,?,?,?)');$q->execute([$name,$address,$capacity,post_string('description')]);flash('success','Lieu ajouté.');redirect('?page=venues');
+
+case 'venue-edit':
+    require_role('admin');$id=(int)($_GET['id']??0);$q=db()->prepare('SELECT * FROM venues WHERE id=?');$q->execute([$id]);$v=$q->fetch();if(!$v)fail('Lieu introuvable.');if($method==='POST'){$q=db()->prepare('UPDATE venues SET name=?,address=?,capacity=?,description=? WHERE id=?');$q->execute([post_string('name'),post_string('address'),(int)($_POST['capacity']??0),post_string('description'),$id]);flash('success','Lieu modifié.');redirect('?page=venues');}page_header('Modifier un lieu');?><h1>Modifier le lieu</h1><form class="panel form-grid" method="post"><?=csrf_field()?><label>Nom<input name="name" required value="<?=e($v['name'])?>"></label><label>Adresse<input name="address" required value="<?=e($v['address'])?>"></label><label>Capacité<input type="number" min="1" name="capacity" required value="<?=(int)$v['capacity']?>"></label><label>Description<textarea name="description"><?=e($v['description'])?></textarea></label><div class="full"><button class="btn">Enregistrer</button></div></form><?php page_footer();break;
+
+case 'venue-delete':
+    require_role('admin');if($method!=='POST')redirect('?page=venues');$q=db()->prepare('DELETE FROM venues WHERE id=?');$q->execute([(int)($_POST['id']??0)]);flash('success','Lieu supprimé.');redirect('?page=venues');
+
+case 'event-create':
+    require_role('admin','organizer');page_header('Créer un événement');?><span class="eyebrow">NOUVELLE PROGRAMMATION</span><h1>Créer un événement</h1><?php event_form();page_footer();break;
 
 case 'event-add':
-    $u=require_role('admin','organizer');if($method!=='POST')redirect('?page=dashboard');
-    $q=db()->prepare('INSERT INTO events(title,description,event_date,start_time,end_time,max_capacity,venue_id,organizer_id) VALUES(?,?,?,?,?,?,?,?)');
-    $q->execute([trim($_POST['title']??''),trim($_POST['description']??''),$_POST['event_date']??'',$_POST['start_time']??'',$_POST['end_time']??'',(int)($_POST['max_capacity']??0),(int)($_POST['venue_id']??0),$u['id']]);flash('success','Événement créé.');redirect('?page=dashboard');
+    $u=require_role('admin','organizer');if($method!=='POST')redirect('?page=dashboard');$title=post_string('title');$description=post_string('description');$date=post_string('event_date');$start=post_string('start_time');$end=post_string('end_time');$cap=(int)($_POST['max_capacity']??0);$venue=(int)($_POST['venue_id']??0);if($title===''||$description===''||$date<date('Y-m-d')||$start===''||$end<=$start||$cap<1||$venue<1)fail('Vérifiez les informations de l’événement.');$q=db()->prepare('SELECT capacity FROM venues WHERE id=?');$q->execute([$venue]);$v=$q->fetch();if(!$v)fail('Lieu invalide.');if($cap>(int)$v['capacity'])fail('La capacité de l’événement dépasse celle du lieu.');$q=db()->prepare('INSERT INTO events(title,description,event_date,start_time,end_time,max_capacity,venue_id,organizer_id) VALUES(?,?,?,?,?,?,?,?)');$q->execute([$title,$description,$date,$start,$end,$cap,$venue,$u['id']]);flash('success','Événement créé avec succès.');redirect('?page=dashboard');
+
+case 'event-edit':
+    $u=require_role('admin','organizer');$id=(int)($_GET['id']??0);$ev=event_row($id);if(!$ev||!can_manage_event($u,$ev))fail('Événement introuvable ou accès interdit.');page_header('Modifier un événement');?><span class="eyebrow">PROGRAMMATION</span><h1>Modifier l’événement</h1><?php event_form($ev);page_footer();break;
+
+case 'event-update':
+    $u=require_role('admin','organizer');if($method!=='POST')redirect('?page=dashboard');$id=(int)($_GET['id']??0);$ev=event_row($id);if(!$ev||!can_manage_event($u,$ev))fail('Événement introuvable ou accès interdit.');$title=post_string('title');$description=post_string('description');$date=post_string('event_date');$start=post_string('start_time');$end=post_string('end_time');$cap=(int)($_POST['max_capacity']??0);$venue=(int)($_POST['venue_id']??0);if($title===''||$description===''||$date===''||$start===''||$end<=$start||$cap<1)fail('Informations invalides.');$q=db()->prepare('SELECT capacity FROM venues WHERE id=?');$q->execute([$venue]);$v=$q->fetch();if(!$v||$cap>(int)$v['capacity'])fail('Lieu invalide ou capacité supérieure à celle du lieu.');$q=db()->prepare("SELECT COUNT(*) FROM registrations WHERE event_id=? AND status IN ('pending','confirmed')");$q->execute([$id]);if($cap<(int)$q->fetchColumn())fail('La capacité ne peut pas être inférieure au nombre d’inscrits.');$q=db()->prepare('UPDATE events SET title=?,description=?,event_date=?,start_time=?,end_time=?,max_capacity=?,venue_id=? WHERE id=?');$q->execute([$title,$description,$date,$start,$end,$cap,$venue,$id]);flash('success','Événement modifié.');redirect('?page=event&id='.$id);
+
+case 'event-delete':
+    $u=require_role('admin','organizer');if($method!=='POST')redirect('?page=events');$id=(int)($_POST['id']??0);$ev=event_row($id);if(!$ev||!can_manage_event($u,$ev))fail('Accès interdit.');$q=db()->prepare('DELETE FROM events WHERE id=?');$q->execute([$id]);flash('success','Événement supprimé.');redirect('?page=events');
+
+case 'events':
+    $q=db()->query("SELECT e.*,v.name venue,u.name organizer,(SELECT COUNT(*) FROM registrations r WHERE r.event_id=e.id AND r.status IN ('pending','confirmed')) registered FROM events e JOIN venues v ON v.id=e.venue_id JOIN users u ON u.id=e.organizer_id ORDER BY e.event_date,e.start_time");$rows=$q->fetchAll();page_header('Événements');?><div class="section-head"><div><span class="eyebrow">DÉCOUVREZ ET PARTICIPEZ</span><h1>Tous les événements</h1><p>Trouvez l’événement qui vous correspond.</p></div><?php if(($u=current_user())&&in_array($u['role'],['admin','organizer'],true)): ?><a class="btn" href="?page=event-create">＋ Créer un événement</a><?php endif; ?></div><div class="grid"><?php foreach($rows as $ev): ?><article class="event-card"><div class="event-date"><?=e(date('d',strtotime($ev['event_date'])))?><small><?=e(strtoupper(date('M',strtotime($ev['event_date']))))?></small></div><div class="event-card-body"><span class="tag"><?=e($ev['venue'])?></span><h3><?=e($ev['title'])?></h3><p><?=e(mb_strimwidth($ev['description'],0,135,'…'))?></p><div class="event-meta">◷ <?=e(substr($ev['start_time'],0,5))?>–<?=e(substr($ev['end_time'],0,5))?> · <?= (int)$ev['registered']?> / <?= (int)$ev['max_capacity']?> places</div><a class="btn btn-light" href="?page=event&id=<?=(int)$ev['id']?>">Voir les détails</a></div></article><?php endforeach; ?><?php if(!$rows): ?><div class="empty">Aucun événement disponible.</div><?php endif; ?></div><?php page_footer();break;
+
+case 'event':
+    $id=(int)($_GET['id']??0);$ev=event_row($id);if(!$ev)fail('Événement introuvable.');$q=db()->prepare("SELECT COUNT(*) FROM registrations WHERE event_id=? AND status IN ('pending','confirmed')");$q->execute([$id]);$count=(int)$q->fetchColumn();$u=current_user();$reg=null;if($u&&$u['role']==='participant'){$q=db()->prepare('SELECT * FROM registrations WHERE user_id=? AND event_id=?');$q->execute([$u['id'],$id]);$reg=$q->fetch();}page_header($ev['title']);?><a class="back-link" href="?page=events">← Tous les événements</a><section class="detail-hero"><span class="eyebrow">MONÉVÉNEMENT · ÉVÉNEMENT</span><h1><?=e($ev['title'])?></h1><p><?=nl2br(e($ev['description']))?></p><div class="detail-facts"><span>📅 <?=e(date('d/m/Y',strtotime($ev['event_date'])))?></span><span>◷ <?=e(substr($ev['start_time'],0,5))?> – <?=e(substr($ev['end_time'],0,5))?></span><span>⌖ <?=e($ev['venue'])?>, <?=e($ev['venue_address'])?></span><span>♙ <?=e($ev['organizer'])?></span><span>Places : <?=$count?> / <?= (int)$ev['max_capacity']?></span></div><?php if($u&&$u['role']==='participant'): if($reg&&$reg['status']!=='cancelled'): ?><p class="tag">Votre inscription : <?=e($reg['status'])?></p><form method="post" action="?page=cancel-registration"><?=csrf_field()?><input type="hidden" name="event_id" value="<?=$id?>"><button class="btn btn-danger" onclick="return confirm('Annuler votre inscription ?')">Annuler mon inscription</button></form><?php elseif($count<(int)$ev['max_capacity']): ?><form method="post" action="?page=register-event"><?=csrf_field()?><input type="hidden" name="event_id" value="<?=$id?>"><button class="btn">M’inscrire à cet événement</button></form><?php else: ?><span class="tag tag-full">Événement complet</span><?php endif; elseif(!$u): ?><a class="btn" href="?page=login">Connectez-vous pour vous inscrire</a><?php endif; ?><?php if($u&&can_manage_event($u,$ev)): ?><div class="actions"><a class="btn btn-light" href="?page=event-edit&id=<?=$id?>">Modifier</a><a class="btn btn-light" href="?page=attendees&id=<?=$id?>">Gérer les participants</a><form method="post" action="?page=event-delete" onsubmit="return confirm('Supprimer cet événement ?')"><?=csrf_field()?><input type="hidden" name="id" value="<?=$id?>"><button class="btn btn-danger">Supprimer</button></form></div><?php endif; ?></section><?php page_footer();break;
+
+case 'register-event':
+    $u=require_role('participant');if($method!=='POST')redirect('?page=events');$id=(int)($_POST['event_id']??0);$pdo=db();$pdo->beginTransaction();try{$q=$pdo->prepare('SELECT max_capacity FROM events WHERE id=? FOR UPDATE');$q->execute([$id]);$ev=$q->fetch();if(!$ev)throw new RuntimeException('Événement introuvable.');$q=$pdo->prepare("SELECT COUNT(*) FROM registrations WHERE event_id=? AND status IN ('pending','confirmed')");$q->execute([$id]);if((int)$q->fetchColumn()>=(int)$ev['max_capacity'])throw new RuntimeException('Événement complet.');$q=$pdo->prepare("INSERT INTO registrations(user_id,event_id,status) VALUES(?,?,'pending') ON DUPLICATE KEY UPDATE status='pending',attendance_status=NULL,registered_at=CURRENT_TIMESTAMP");$q->execute([$u['id'],$id]);$pdo->commit();}catch(Throwable $ex){$pdo->rollBack();fail($ex->getMessage());}flash('success','Demande d’inscription envoyée. En attente de validation par l’organisateur.');redirect('?page=event&id='.$id);
+
+case 'cancel-registration':
+    $u=require_role('participant');if($method!=='POST')redirect('?page=my-registrations');$id=(int)($_POST['event_id']??0);$q=db()->prepare("UPDATE registrations SET status='cancelled' WHERE user_id=? AND event_id=? AND status<>'cancelled'");$q->execute([$u['id'],$id]);flash('success','Inscription annulée.');redirect('?page=my-registrations');
+
+case 'my-registrations':
+    $u=require_role('participant');$q=db()->prepare('SELECT r.*,e.title,e.event_date,e.start_time,v.name venue FROM registrations r JOIN events e ON e.id=r.event_id JOIN venues v ON v.id=e.venue_id WHERE r.user_id=? ORDER BY r.registered_at DESC');$q->execute([$u['id']]);page_header('Mes participations');?><div class="section-head"><div><span class="eyebrow">MON ESPACE</span><h1>Mes participations</h1><p>Retrouvez vos inscriptions et votre historique de présence.</p></div></div><div class="table-wrap"><table><tr><th>Événement</th><th>Date</th><th>Lieu</th><th>Inscription</th><th>Présence</th><th>Action</th></tr><?php foreach($q as $r): ?><tr><td><?=e($r['title'])?></td><td><?=e(date('d/m/Y',strtotime($r['event_date'])))?></td><td><?=e($r['venue'])?></td><td><span class="tag"><?=e($r['status'])?></span></td><td><?=e($r['attendance_status']??'—')?></td><td><?php if($r['status']!=='cancelled'&&$r['event_date']>=date('Y-m-d')): ?><form method="post" action="?page=cancel-registration"><?=csrf_field()?><input type="hidden" name="event_id" value="<?=(int)$r['event_id']?>"><button class="link-danger">Annuler</button></form><?php endif; ?></td></tr><?php endforeach; ?></table></div><?php page_footer();break;
+
+case 'registrations':
+    require_role('admin');$rows=db()->query('SELECT r.id,r.status,r.attendance_status,r.registered_at,u.name participant,u.email,e.title,e.event_date FROM registrations r JOIN users u ON u.id=r.user_id JOIN events e ON e.id=r.event_id ORDER BY r.registered_at DESC')->fetchAll();page_header('Inscriptions');?><div class="section-head"><div><span class="eyebrow">ADMINISTRATION</span><h1>Toutes les inscriptions</h1></div></div><div class="table-wrap"><table><tr><th>Participant</th><th>Email</th><th>Événement</th><th>Date</th><th>Statut</th><th>Présence</th></tr><?php foreach($rows as $r): ?><tr><td><?=e($r['participant'])?></td><td><?=e($r['email'])?></td><td><?=e($r['title'])?></td><td><?=e(date('d/m/Y',strtotime($r['event_date'])))?></td><td><?=e($r['status'])?></td><td><?=e($r['attendance_status']??'—')?></td></tr><?php endforeach; ?></table></div><?php page_footer();break;
+
+case 'attendees':
+    $u=require_role('admin','organizer');$id=(int)($_GET['id']??0);$ev=event_row($id);if(!$ev||!can_manage_event($u,$ev))fail('Événement introuvable ou accès interdit.');$q=db()->prepare('SELECT r.id,r.status,r.attendance_status,r.registered_at,u.name,u.email FROM registrations r JOIN users u ON u.id=r.user_id WHERE r.event_id=? ORDER BY r.registered_at');$q->execute([$id]);$rows=$q->fetchAll();page_header('Participants');?><div class="section-head"><div><span class="eyebrow">SUIVI DE L’ÉVÉNEMENT</span><h1><?=e($ev['title'])?></h1><p>Validez les inscriptions et enregistrez les présences.</p></div><a class="btn btn-light" target="_blank" href="?page=attendance-print&id=<?=$id?>">Imprimer la liste</a></div><div class="table-wrap"><table><tr><th>Participant</th><th>Email</th><th>Date inscription</th><th>Validation</th><th>Présence</th><th>Enregistrer</th></tr><?php foreach($rows as $r): ?><tr><td><?=e($r['name'])?></td><td><?=e($r['email'])?></td><td><?=e(date('d/m/Y H:i',strtotime($r['registered_at'])))?></td><td><form class="inline-form" method="post" action="?page=registration-update"><?=csrf_field()?><input type="hidden" name="id" value="<?=(int)$r['id']?>"><input type="hidden" name="event_id" value="<?=$id?>"><select name="status"><option value="pending" <?=$r['status']==='pending'?'selected':''?>>En attente</option><option value="confirmed" <?=$r['status']==='confirmed'?'selected':''?>>Confirmée</option><option value="cancelled" <?=$r['status']==='cancelled'?'selected':''?>>Annulée</option></select></td><td><select name="attendance_status"><option value="">Non renseignée</option><option value="present" <?=$r['attendance_status']==='present'?'selected':''?>>Présent</option><option value="absent" <?=$r['attendance_status']==='absent'?'selected':''?>>Absent</option></select></td><td><button class="btn small">Enregistrer</button></form></td></tr><?php endforeach; ?><?php if(!$rows): ?><tr><td colspan="6">Aucune inscription pour cet événement.</td></tr><?php endif; ?></table></div><?php page_footer();break;
+
+case 'registration-update':
+    $u=require_role('admin','organizer');if($method!=='POST')redirect('?page=dashboard');$rid=(int)($_POST['id']??0);$eid=(int)($_POST['event_id']??0);$ev=event_row($eid);if(!$ev||!can_manage_event($u,$ev))fail('Accès interdit.');$status=$_POST['status']??'';$attendance=$_POST['attendance_status']??'';if(!in_array($status,['pending','confirmed','cancelled'],true)||!in_array($attendance,['','present','absent'],true))fail('Statut invalide.');$q=db()->prepare('UPDATE registrations SET status=?,attendance_status=? WHERE id=? AND event_id=?');$q->execute([$status,$attendance===''?null:$attendance,$rid,$eid]);flash('success','Inscription et présence mises à jour.');redirect('?page=attendees&id='.$eid);
+
+case 'attendance-print':
+    $u=require_role('admin','organizer');$id=(int)($_GET['id']??0);$ev=event_row($id);if(!$ev||!can_manage_event($u,$ev))fail('Accès interdit.');$q=db()->prepare("SELECT u.name,u.email,r.attendance_status FROM registrations r JOIN users u ON u.id=r.user_id WHERE r.event_id=? AND r.status='confirmed' ORDER BY u.name");$q->execute([$id]);?><!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Liste de présence</title><link rel="stylesheet" href="css/style.css"></head><body class="print-page"><main class="container"><h1>Liste de présence</h1><h2><?=e($ev['title'])?></h2><p><?=e(date('d/m/Y',strtotime($ev['event_date'])))?> · <?=e($ev['venue'])?></p><table><tr><th>#</th><th>Nom complet</th><th>Email</th><th>Présence</th><th>Signature</th></tr><?php $n=0;foreach($q as $r):$n++;?><tr><td><?=$n?></td><td><?=e($r['name'])?></td><td><?=e($r['email'])?></td><td><?=e($r['attendance_status']??'—')?></td><td class="signature"></td></tr><?php endforeach; ?></table><button class="btn no-print" onclick="window.print()">Imprimer / PDF</button></main></body></html><?php break;
+
+case 'profile':
+    $u=require_login();if($method==='POST'){$name=post_string('name');$email=strtolower(post_string('email'));$pass=(string)($_POST['password']??'');if($name===''||!filter_var($email,FILTER_VALIDATE_EMAIL))fail('Nom ou email invalide.');$q=db()->prepare('SELECT id FROM users WHERE email=? AND id<>?');$q->execute([$email,$u['id']]);if($q->fetch())fail('Email déjà utilisé.');if($pass!==''&&strlen($pass)<8)fail('Le nouveau mot de passe doit contenir au moins 8 caractères.');if($pass!==''){$q=db()->prepare('UPDATE users SET name=?,email=?,password=? WHERE id=?');$q->execute([$name,$email,password_hash($pass,PASSWORD_DEFAULT),$u['id']]);}else{$q=db()->prepare('UPDATE users SET name=?,email=? WHERE id=?');$q->execute([$name,$email,$u['id']]);}$_SESSION['user']['name']=$name;$_SESSION['user']['email']=$email;flash('success','Profil mis à jour.');redirect('?page=profile');}page_header('Mon profil');?><section class="auth"><span class="eyebrow">VOTRE COMPTE</span><h1>Mon profil</h1><form method="post"><?=csrf_field()?><label>Nom complet<input name="name" value="<?=e($u['name'])?>" required></label><label>Email<input type="email" name="email" value="<?=e($u['email'])?>" required></label><label>Nouveau mot de passe (facultatif)<input type="password" name="password" minlength="8"></label><button class="btn btn-block">Enregistrer les modifications</button></form></section><?php page_footer();break;
 
 default:
-    http_response_code(404);page_header('Page introuvable');echo '<h1>404 - Page introuvable</h1>';page_footer();
+    http_response_code(404);page_header('Page introuvable');echo '<h1>404 — Page introuvable</h1><a href="?page=home">Retour à l’accueil</a>';page_footer();
 }
 } catch (Throwable $ex) {
-    http_response_code(500);
-    page_header('Erreur'); echo '<h1>Une erreur est survenue</h1><p>Vérifiez la connexion à la base de données et le schéma SQL.</p>';
-    if (getenv('APP_DEBUG')==='true') echo '<pre>'.e($ex->getMessage()).'</pre>';
-    page_footer();
+    http_response_code(500);page_header('Erreur');echo '<section class="panel"><h1>Une erreur est survenue</h1><p>Vérifiez la connexion à la base de données et le schéma SQL.</p>';if(getenv('APP_DEBUG')==='true')echo '<pre>'.e($ex->getMessage()).'</pre>';echo '</section>';page_footer();
 }
