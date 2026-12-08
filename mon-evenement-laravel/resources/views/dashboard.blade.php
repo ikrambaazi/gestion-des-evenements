@@ -1,0 +1,14 @@
+@extends('layouts.app')
+@section('title','Vue d’ensemble')
+@section('content')
+<section class="welcome-row"><div><div class="eyebrow"><span class="eyebrow-dot"></span> VOTRE ESPACE ÉVÉNEMENTIEL</div><h1>Les idées prennent<br><em>vie ici.</em></h1><p class="intro">Planifiez, organisez et faites rayonner vos événements universitaires et professionnels.</p><div class="welcome-actions"><a class="btn-primary" href="{{ route('events.create') }}">＋ Créer un événement</a><a class="btn-quiet" href="{{ route('events.index') }}">Explorer les événements <span>→</span></a></div></div><div class="hero-art"><div class="hero-orbit orbit-one"></div><div class="hero-orbit orbit-two"></div><div class="hero-center">M<span>✦</span></div><div class="floating-note note-top">✦ &nbsp; Connecter les idées</div><div class="floating-note note-bottom">↗ &nbsp; Créer des expériences</div></div></section>
+<section class="stats-grid"><article class="stat-card"><div class="stat-top"><span>Total événements</span><span class="stat-icon purple">▦</span></div><strong>{{ $eventsCount }}</strong><small>Événements enregistrés</small></article><article class="stat-card"><div class="stat-top"><span>À venir</span><span class="stat-icon orange">◷</span></div><strong>{{ $upcomingCount }}</strong><small>Prochaines rencontres</small></article><article class="stat-card stat-highlight"><div class="stat-top"><span>Votre plateforme</span><span class="stat-icon dark">✧</span></div><strong>Tout-en-un</strong><small>De l'idée à la participation</small></article></section>
+<section class="section-heading"><div><div class="eyebrow">À NE PAS MANQUER</div><h2>Les prochains rendez-vous</h2><p>Les événements qui font bouger votre communauté.</p></div><a class="text-link" href="{{ route('events.index') }}">Voir tout <span>→</span></a></section>
+<div class="event-grid">
+@forelse($events as $event)
+<article class="event-card"><div class="event-cover cover-{{ $loop->iteration % 3 }}"><span class="cover-category">{{ $event->category?->name ?? 'Événement' }}</span><span class="cover-symbol">{{ ['✳','◈','✦'][$loop->index % 3] }}</span></div><div class="event-body"><div class="event-date">{{ $event->event_date->translatedFormat('d M Y') }} <span>·</span> {{ substr($event->start_time,0,5) }}</div><h3>{{ $event->title }}</h3><p class="event-venue">⌖ &nbsp; {{ $event->venue }}</p><div class="event-foot"><span>{{ $event->capacity }} places</span><a href="{{ route('events.show',$event) }}">Découvrir <b>↗</b></a></div></div></article>
+@empty
+<div class="empty-state"><div class="empty-icon">✧</div><h3>Votre agenda commence ici</h3><p>Créez le premier événement de votre communauté.</p><a class="btn-primary" href="{{ route('events.create') }}">Créer un événement</a></div>
+@endforelse
+</div>
+@endsection
