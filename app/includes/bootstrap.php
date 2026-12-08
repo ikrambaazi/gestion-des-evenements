@@ -35,16 +35,18 @@ function set_user(array $user): void {
 function page_header(string $title): void {
     $u = current_user(); ?>
 <!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title><?= e($title) ?> - EventManager</title><link rel="stylesheet" href="css/style.css"></head><body>
-<header class="top"><a class="brand" href="?page=home">EventManager</a><nav>
-<a href="?page=events">Événements</a>
-<?php if ($u): ?><a href="?page=dashboard">Tableau de bord</a><a href="?page=profile">Profil</a>
-<form class="inline" method="post" action="?page=logout"><?= csrf_field() ?><button class="link">Déconnexion</button></form>
-<?php else: ?><a href="?page=login">Connexion</a><a href="?page=register">Inscription</a><?php endif; ?>
+<meta name="theme-color" content="#211b4b"><title><?= e($title) ?> - MonÉvénement</title><link rel="stylesheet" href="css/style.css"></head><body>
+<header class="top"><a class="brand" href="?page=home"><span class="brand-mark">M</span><span>MonÉvénement<small>ORGANISEZ · PARTICIPEZ · VIVEZ</small></span></a>
+<button class="menu-toggle" type="button" aria-label="Ouvrir le menu" aria-expanded="false" onclick="document.body.classList.toggle('menu-open');this.setAttribute('aria-expanded',document.body.classList.contains('menu-open'))">☰</button>
+<nav>
+<a href="?page=home">Accueil</a><a href="?page=events">Événements</a>
+<?php if ($u): ?><a href="?page=dashboard">Mon espace</a><?php if($u['role']==='participant'): ?><a href="?page=my-registrations">Mes participations</a><?php elseif($u['role']==='admin'): ?><a href="?page=venues">Lieux</a><a href="?page=users">Utilisateurs</a><?php endif; ?><a href="?page=profile">Profil</a>
+<form class="inline" method="post" action="?page=logout"><?= csrf_field() ?><button class="nav-logout">Déconnexion</button></form>
+<?php else: ?><a href="?page=login">Connexion</a><a class="nav-cta" href="?page=register">Créer un compte</a><?php endif; ?>
 </nav></header><main class="container">
 <?php if ($m=flash('success')): ?><div class="alert success"><?= e($m) ?></div><?php endif; ?>
 <?php if ($m=flash('error')): ?><div class="alert error"><?= e($m) ?></div><?php endif; ?>
 <?php
 }
-function page_footer(): void { ?></main><footer>EventManager — Gestion des événements</footer></body></html><?php }
+function page_footer(): void { ?><footer><div class="footer-inner"><a class="brand" href="?page=home"><span class="brand-mark">M</span><span>MonÉvénement<small>ORGANISEZ · PARTICIPEZ · VIVEZ</small></span></a><p>La plateforme qui simplifie vos événements.</p><span>© <?=date('Y')?> MonÉvénement</span></div></footer><script src="js/app.js"></script></body></html><?php }
 function fail(string $message): never { flash('error', $message); redirect($_SERVER['HTTP_REFERER'] ?? '?page=home'); }
